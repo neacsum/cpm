@@ -389,22 +389,69 @@ func fetch_dependents(p *PacUnit) {
 		os.Chdir(incdir)
 	}
 
-	//create symlinks to dependents
-	for _, dep := range p.Depends {
-		var target string
-		if len(dep.Modules) != 0 {
-			for _, m := range dep.Modules {
-				target = filepath.Join(devroot, dep.Name, "include", m)
-				Verbosef("In '%s' - creating symlink %s --> %s\n", cwd, target, m)
-				Symlink(target, m)
-			}
-		} else {
-			target = filepath.Join(devroot, dep.Name, "include", dep.Name)
-			Verbosef("In '%s' - creating symlink %s --> %[3]s\n", cwd, target, dep.Name)
-			Symlink(target, dep.Name)
-		}
+	//create symlinks to direct and indirect dependents
+	for _, link := range collectIncludeLinks(p, devroot) {
+		Verbosef("In '%s' - creating symlink %s --> %s\n", cwd, link.target, link.name)
+		Symlink(link.target, link.name)
 	}
 	os.Chdir(cwd)
+}
+
+type includeLink struct {
+	target string
+	name   string
+}
+
+// collectIncludeLinks returns include symlink targets for p's direct and
+// transitive dependencies without duplicating links, creating self-links, or
+// looping on dependency cycles.
+func collectIncludeLinks(p *PacUnit, root string) []includeLink {
+	var links []includeLink
+	linked := make(map[string]bool)
+	visited := map[string]bool{p.Name: true}
+
+	addDep := func(dep DependencyDescriptor) {
+		if dep.Name == p.Name {
+			return
+		}
+		if len(dep.Modules) != 0 {
+			for _, m := range dep.Modules {
+				if linked[m] {
+					continue
+				}
+				linked[m] = true
+				links = append(links, includeLink{
+					target: filepath.Join(root, dep.Name, "include", m),
+					name:   m,
+				})
+			}
+			return
+		}
+		if linked[dep.Name] {
+			return
+		}
+		linked[dep.Name] = true
+		links = append(links, includeLink{
+			target: filepath.Join(root, dep.Name, "include", dep.Name),
+			name:   dep.Name,
+		})
+	}
+
+	var walk func(u *PacUnit)
+	walk = func(u *PacUnit) {
+		for _, dep := range u.Depends {
+			addDep(dep)
+		}
+		for _, dep := range u.Depends {
+			if dep.pack != nil && !visited[dep.pack.Name] {
+				visited[dep.pack.Name] = true
+				walk(dep.pack)
+			}
+		}
+	}
+
+	walk(p)
+	return links
 }
 
 // Build a package after first having built its dependents
